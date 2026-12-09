@@ -1119,7 +1119,6 @@ export default function App() {
     // Fill an empty house in place; otherwise keep the current house and start a new one.
     if (house.rooms.length) await changeHouse({ name: scene.name });
     commit(scene);
-    setProject((current) => current && { ...current, projectName: scene.name });
     setSelection(null);
     setView('orbit');
     setResetKey((key) => key + 1);
@@ -2567,6 +2566,7 @@ export default function App() {
       {modal === 'floor-plan' && (
         <FloorPlanImport
           newHouse={house.rooms.length > 0}
+          houseName={project.projectName || house.name}
           disabled={locked}
           onClose={closeModal}
           onBuild={importFloorPlan}

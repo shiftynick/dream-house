@@ -1,7 +1,17 @@
-import { useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, FileImage, LoaderCircle, TriangleAlert, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FileImage,
+  LoaderCircle,
+  TriangleAlert,
+  Upload,
+} from 'lucide-react';
 import { api } from './api';
 import Modal from './Modal';
+import { openPdf, renderPdfPage, type OpenPdf } from './pdfPages';
 import { emptyScene, roomSchema, type Scene } from '../shared/model';
 import { buildFloorPlan, DEFAULT_WALL_HEIGHT, type FloorPlanReading } from '../shared/floor-plan';
 
@@ -9,13 +19,19 @@ type PlanImage = { url: string; width: number; height: number; fileName: string 
 const MAX_SIDE = 2400;
 const kinds = roomSchema.shape.kind.options;
 
-/** Decode any browser-readable image, cap its size and keep line work crisp. */
+type PlanPdf = OpenPdf & { fileName: string; page: number };
+const isPdf = (file: File) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+
+/** PNG keeps line work crisp; very large drawings fall back to high-quality JPEG. */
+function canvasImage(canvas: HTMLCanvasElement, fileName: string): PlanImage {
+  let url = canvas.toDataURL('image/png');
+  if (url.length > 8_000_000) url = canvas.toDataURL('image/jpeg', 0.92);
+  return { url, width: canvas.width, height: canvas.height, fileName };
+}
+
+/** Decode any browser-readable image on white and cap its size. */
 async function prepareImage(file: File): Promise<PlanImage> {
-  if (file.type === 'application/pdf')
-    throw new Error(
-      'PDFs are not supported yet. Export the page as a PNG or JPEG, or take a screenshot of it.',
-    );
-  if (!file.type.startsWith('image/')) throw new Error('Choose a PNG, JPEG or WebP image.');
+  if (!file.type.startsWith('image/')) throw new Error('Choose a PDF, PNG, JPEG or WebP file.');
   const bitmap = await createImageBitmap(file).catch(() => {
     throw new Error('This image could not be opened.');
   });
@@ -28,9 +44,7 @@ async function prepareImage(file: File): Promise<PlanImage> {
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  let url = canvas.toDataURL('image/png');
-  if (url.length > 8_000_000) url = canvas.toDataURL('image/jpeg', 0.92);
-  return { url, width: canvas.width, height: canvas.height, fileName: file.name };
+  return canvasImage(canvas, file.name);
 }
 
 const meters = (value: number | undefined) =>
@@ -51,15 +65,20 @@ export default function FloorPlanImport({
   onClose,
   onBuild,
   newHouse,
+  houseName,
   disabled,
 }: {
   onClose: () => void;
   onBuild: (scene: Scene) => Promise<void>;
   /** True when building will create a separate house rather than fill this empty one. */
   newHouse: boolean;
+  /** Name kept when the plan fills the current empty house. */
+  houseName: string;
   disabled: boolean;
 }) {
   const [image, setImage] = useState<PlanImage | null>(null);
+  const [pdf, setPdf] = useState<PlanPdf | null>(null);
+  const [loading, setLoading] = useState(false);
   const [note, setNote] = useState('');
   const [reading, setReading] = useState<FloorPlanReading | null>(null);
   const [excluded, setExcluded] = useState<string[]>([]);
@@ -74,20 +93,58 @@ export default function FloorPlanImport({
     if (!reading || !image) return null;
     const height = Number(wallHeight);
     return buildFloorPlan(reading, image, emptyScene, {
-      name: name.trim() || 'Imported plan',
+      name: newHouse ? name.trim() || 'Imported plan' : houseName,
       excludedRoomIds: excluded,
       wallHeight: wallHeight && height >= 2.2 && height <= 6 ? height : undefined,
     });
-  }, [reading, image, excluded, wallHeight, name]);
+  }, [reading, image, excluded, wallHeight, name, newHouse, houseName]);
 
+  // Release the previous PDF's worker resources when it is replaced or the dialog closes.
+  useEffect(() => () => void pdf?.close(), [pdf?.close]);
+  const showPage = async (source: PlanPdf) => {
+    const canvas = await renderPdfPage(source.document, source.page, MAX_SIDE);
+    const base = source.fileName.replace(/\.pdf$/i, '');
+    setImage(
+      canvasImage(canvas, source.document.numPages > 1 ? `${base} page ${source.page}` : base),
+    );
+  };
   const choose = async (file: File | undefined) => {
     if (!file) return;
     setError('');
+    setLoading(true);
     try {
-      setImage(await prepareImage(file));
+      if (isPdf(file)) {
+        const source = { ...(await openPdf(file)), fileName: file.name, page: 1 };
+        try {
+          await showPage(source);
+        } catch {
+          void source.close();
+          throw new Error('The first page of this PDF could not be rendered.');
+        }
+        setPdf(source);
+      } else {
+        setImage(await prepareImage(file));
+        setPdf(null);
+      }
       setReading(null);
     } catch (failure) {
       setError((failure as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const turnPage = async (page: number) => {
+    if (!pdf || page < 1 || page > pdf.document.numPages) return;
+    setError('');
+    setLoading(true);
+    try {
+      const next = { ...pdf, page };
+      await showPage(next);
+      setPdf(next);
+    } catch {
+      setError('This page could not be rendered.');
+    } finally {
+      setLoading(false);
     }
   };
   const read = async () => {
@@ -159,21 +216,48 @@ export default function FloorPlanImport({
       {!reading && (
         <div className="floor-plan-pick">
           <label className={`floor-plan-drop ${image ? 'has-image' : ''}`}>
-            {image ? (
+            {loading ? (
+              <span>
+                <LoaderCircle size={22} className="spin" /> Opening…
+              </span>
+            ) : image ? (
               <img src={image.url} alt="Selected floor plan" />
             ) : (
               <span>
                 <FileImage size={26} strokeWidth={1.3} />
-                Choose a PNG, JPEG or WebP image of the plan
+                Choose a PDF or an image (PNG, JPEG, WebP) of the plan
               </span>
             )}
             <input
               type="file"
-              accept="image/png,image/jpeg,image/webp,application/pdf"
-              disabled={!!busy}
+              accept="application/pdf,.pdf,image/png,image/jpeg,image/webp"
+              disabled={!!busy || loading}
               onChange={(event) => void choose(event.target.files?.[0])}
             />
           </label>
+          {pdf && pdf.document.numPages > 1 && (
+            <div className="floor-plan-pages">
+              <button
+                className="icon-button"
+                aria-label="Previous page"
+                disabled={!!busy || loading || pdf.page === 1}
+                onClick={() => void turnPage(pdf.page - 1)}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span>
+                Page {pdf.page} of {pdf.document.numPages} · choose the page with one floor
+              </span>
+              <button
+                className="icon-button"
+                aria-label="Next page"
+                disabled={!!busy || loading || pdf.page === pdf.document.numPages}
+                onClick={() => void turnPage(pdf.page + 1)}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          )}
           <label className="field-label">
             Notes for the reader (optional)
             <input
@@ -184,8 +268,8 @@ export default function FloorPlanImport({
               onChange={(event) => setNote(event.target.value)}
             />
             <small>
-              A sharp image of a single floor with printed room dimensions reads best. Reading uses
-              one or two model calls and can take a couple of minutes.
+              A sharp drawing of a single floor with printed room dimensions reads best. Reading
+              uses one or two model calls and can take a couple of minutes.
             </small>
           </label>
           <div className="floor-plan-actions">
@@ -196,7 +280,11 @@ export default function FloorPlanImport({
             ) : (
               <span />
             )}
-            <button className="primary" disabled={!image || !!busy || disabled} onClick={read}>
+            <button
+              className="primary"
+              disabled={!image || !!busy || loading || disabled}
+              onClick={read}
+            >
               {busy === 'reading' ? (
                 <>
                   <LoaderCircle size={15} className="spin" /> Reading the plan…
@@ -270,10 +358,11 @@ export default function FloorPlanImport({
           <div className="floor-plan-panel">
             <div className="floor-plan-fields">
               <label className="field-label">
-                House name
+                {newHouse ? 'New house name' : 'House'}
                 <input
                   maxLength={100}
-                  value={name}
+                  value={newHouse ? name : houseName}
+                  disabled={!newHouse}
                   onChange={(event) => setName(event.target.value)}
                 />
               </label>

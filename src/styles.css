@@ -2483,3 +2483,12 @@ kbd {
     position: static;
   }
 }
+.floor-plan-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: -6px;
+  font-size: 11px;
+  color: #6f7b65;
+}
