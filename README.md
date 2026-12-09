@@ -77,7 +77,7 @@ Keep the Terrain browser tab open for visual review and generated previews. The 
 
 ## Import a floor plan
 
-On an empty site choose **Import a floor plan**, or use **My houses → Import a floor plan as a new house**. Upload a PDF or image of one floor (a multi-page PDF lets you pick the page). The design model reads its rooms, printed dimensions, doors and windows. You check that reading drawn over your image, then build it. See [floor plan import](docs/floor-plan-import.md) for how the reading becomes geometry, and its limits.
+On an empty site choose **Import a floor plan**, or use **My houses → Import a floor plan as a new house**. Upload a PDF or image of each floor (a multi-page PDF lets you pick the page) and add the floors above it. The design model reads the rooms, printed dimensions, doors, windows and stairs. You check each reading drawn over its drawing, then build the house; floors are lined up through their stairs. See [floor plan import](docs/floor-plan-import.md) for how the reading becomes geometry, and its limits.
 
 ## Houses and visual alternatives
 

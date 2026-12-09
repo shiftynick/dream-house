@@ -71,9 +71,10 @@ test('a malformed reading gets one corrective retry with the image still attache
       return replies.shift()!;
     },
   };
-  const result = await readFloorPlan({ client, image: PNG });
+  const result = await readFloorPlan({ client, image: PNG, floor: 'Upper floor' });
   assert.equal(result.rooms[0].id, 'studio');
   assert.equal(seen.length, 2);
+  assert.match(JSON.stringify(seen[0][1]), /Read only the floor labelled \\"Upper floor\\"/);
   assert.match(JSON.stringify(seen[1].at(-1)), /right\/bottom not greater/);
   assert.ok(JSON.stringify(seen[1]).includes(PNG));
 });

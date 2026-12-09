@@ -303,7 +303,11 @@ export async function createApplication(options: {
         error: 'A design is already in progress. Please wait for it to finish or cancel it.',
       });
     const input = z
-      .object({ image: floorPlanImageSchema, note: z.string().trim().max(500).optional() })
+      .object({
+        image: floorPlanImageSchema,
+        note: z.string().trim().max(500).optional(),
+        floor: z.string().trim().min(1).max(60).optional(),
+      })
       .parse(req.body);
     agentBusy = true;
     const disconnected = new AbortController();
@@ -317,6 +321,7 @@ export async function createApplication(options: {
         client: designClient(config) || gatewayAgentModel(config.key, designModel(config)),
         image: input.image,
         note: input.note,
+        floor: input.floor,
         signal: AbortSignal.any([
           disconnected.signal,
           AbortSignal.timeout(testing.designBackend === 'codex-cli' ? 360_000 : 180_000),

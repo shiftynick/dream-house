@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronLeft,
   ChevronRight,
   FileImage,
+  Layers,
   LoaderCircle,
+  Plus,
+  Trash2,
   TriangleAlert,
   Upload,
 } from 'lucide-react';
@@ -13,13 +18,26 @@ import { api } from './api';
 import Modal from './Modal';
 import { openPdf, renderPdfPage, type OpenPdf } from './pdfPages';
 import { emptyScene, roomSchema, type Scene } from '../shared/model';
-import { buildFloorPlan, DEFAULT_WALL_HEIGHT, type FloorPlanReading } from '../shared/floor-plan';
+import { buildFloorPlans, DEFAULT_WALL_HEIGHT, type FloorPlanReading } from '../shared/floor-plan';
 
 type PlanImage = { url: string; width: number; height: number; fileName: string };
 const MAX_SIDE = 2400;
 const kinds = roomSchema.shape.kind.options;
 
 type PlanPdf = OpenPdf & { fileName: string; page: number };
+/** One drawn floor under review, lowest first. */
+type FloorDraft = {
+  key: number;
+  image: PlanImage;
+  reading: FloorPlanReading;
+  excluded: string[];
+  wallHeight: string;
+  nudge: { x: string; z: string };
+};
+const numberIn = (text: string, min: number, max: number) => {
+  const value = Number(text);
+  return text.trim() && Number.isFinite(value) && value >= min && value <= max ? value : undefined;
+};
 const isPdf = (file: File) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
 /** PNG keeps line work crisp; very large drawings fall back to high-quality JPEG. */
@@ -80,24 +98,33 @@ export default function FloorPlanImport({
   const [pdf, setPdf] = useState<PlanPdf | null>(null);
   const [loading, setLoading] = useState(false);
   const [note, setNote] = useState('');
-  const [reading, setReading] = useState<FloorPlanReading | null>(null);
-  const [excluded, setExcluded] = useState<string[]>([]);
-  const [wallHeight, setWallHeight] = useState('');
+  const [floors, setFloors] = useState<FloorDraft[]>([]);
+  const [active, setActive] = useState(0);
+  const [picking, setPicking] = useState(true);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState<'reading' | 'building' | null>(null);
   const [error, setError] = useState('');
   const [focus, setFocus] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const keyRef = useRef(0);
 
   const build = useMemo(() => {
-    if (!reading || !image) return null;
-    const height = Number(wallHeight);
-    return buildFloorPlan(reading, image, emptyScene, {
-      name: newHouse ? name.trim() || 'Imported plan' : houseName,
-      excludedRoomIds: excluded,
-      wallHeight: wallHeight && height >= 2.2 && height <= 6 ? height : undefined,
-    });
-  }, [reading, image, excluded, wallHeight, name, newHouse, houseName]);
+    if (!floors.length) return null;
+    return buildFloorPlans(
+      floors.map((floor) => ({
+        reading: floor.reading,
+        image: floor.image,
+        excludedRoomIds: floor.excluded,
+        wallHeight: numberIn(floor.wallHeight, 2.2, 6),
+        nudge: {
+          x: numberIn(floor.nudge.x, -60, 60) || 0,
+          z: numberIn(floor.nudge.z, -60, 60) || 0,
+        },
+      })),
+      emptyScene,
+      { name: newHouse ? name.trim() || 'Imported plan' : houseName },
+    );
+  }, [floors, name, newHouse, houseName]);
 
   // Release the previous PDF's worker resources when it is replaced or the dialog closes.
   useEffect(() => () => void pdf?.close(), [pdf?.close]);
@@ -126,7 +153,6 @@ export default function FloorPlanImport({
         setImage(await prepareImage(file));
         setPdf(null);
       }
-      setReading(null);
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -147,8 +173,8 @@ export default function FloorPlanImport({
       setLoading(false);
     }
   };
-  const read = async () => {
-    if (!image) return;
+  /** Reads one floor and adds it above the floors already read. */
+  const read = async (source: PlanImage, floor?: string) => {
     setError('');
     setBusy('reading');
     const controller = new AbortController();
@@ -156,19 +182,28 @@ export default function FloorPlanImport({
     try {
       const result = await api<{ reading: FloorPlanReading }>('floor-plan/read', {
         method: 'POST',
-        body: JSON.stringify({ image: image.url, note: note.trim() || undefined }),
+        body: JSON.stringify({ image: source.url, note: note.trim() || undefined, floor }),
         signal: controller.signal,
       });
-      setReading({
+      const reading = {
         ...result.reading,
         title: result.reading.title && tidy(result.reading.title),
+        level: tidy(result.reading.level),
         rooms: result.reading.rooms.map((room) => ({ ...room, name: tidy(room.name) })),
-      });
-      setExcluded([]);
-      setWallHeight(result.reading.wallHeightM ? String(result.reading.wallHeightM) : '');
-      setName(
-        tidy(result.reading.title || '') || image.fileName.replace(/\.[^.]+$/, '').slice(0, 100),
-      );
+      };
+      const draft: FloorDraft = {
+        key: ++keyRef.current,
+        image: source,
+        reading,
+        excluded: [],
+        wallHeight: reading.wallHeightM ? String(reading.wallHeightM) : '',
+        nudge: { x: '', z: '' },
+      };
+      if (!floors.length)
+        setName(reading.title || source.fileName.replace(/\.[^.]+$/, '').slice(0, 100));
+      setFloors((current) => [...current, draft]);
+      setActive(floors.length);
+      setPicking(false);
     } catch (failure) {
       if (!controller.signal.aborted) setError((failure as Error).message);
     } finally {
@@ -176,14 +211,41 @@ export default function FloorPlanImport({
       setBusy(null);
     }
   };
-  const updateRoom = (id: string, patch: Partial<FloorPlanReading['rooms'][number]>) =>
-    setReading(
-      (current) =>
-        current && {
-          ...current,
-          rooms: current.rooms.map((room) => (room.id === id ? { ...room, ...patch } : room)),
-        },
+  const updateFloor = (index: number, patch: Partial<FloorDraft>) =>
+    setFloors((current) =>
+      current.map((floor, i) => (i === index ? { ...floor, ...patch } : floor)),
     );
+  const updateRoom = (id: string, patch: Partial<FloorPlanReading['rooms'][number]>) =>
+    setFloors((current) =>
+      current.map((floor, i) =>
+        i === active
+          ? {
+              ...floor,
+              reading: {
+                ...floor.reading,
+                rooms: floor.reading.rooms.map((room) =>
+                  room.id === id ? { ...room, ...patch } : room,
+                ),
+              },
+            }
+          : floor,
+      ),
+    );
+  const moveFloor = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= floors.length) return;
+    setFloors((current) => {
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+    setActive(target);
+  };
+  const removeFloor = (index: number) => {
+    setFloors((current) => current.filter((_, i) => i !== index));
+    setActive(Math.max(0, Math.min(index, floors.length - 2)));
+    if (floors.length === 1) setPicking(true);
+  };
   const submit = async () => {
     if (!build?.scene) return;
     setError('');
@@ -201,20 +263,62 @@ export default function FloorPlanImport({
     if (busy !== 'building') onClose();
   };
 
+  const floor = floors[active];
+  const floorBuild = build?.floors[active];
   const errors = build?.issues.filter((issue) => issue.severity === 'error') || [];
-  const skipped = build?.openings.filter((opening) => !opening.built) || [];
-  const builtRooms = build?.rooms.filter((room) => room.included) || [];
+  const skipped = floorBuild?.openings.filter((opening) => !opening.built) || [];
+  const builtRooms = floorBuild?.rooms.filter((room) => room.included) || [];
+  const importedLevels = new Set(floors.map((item) => item.reading.level.toLowerCase()));
+  const sameSheetLevels =
+    floor?.reading.otherLevels.filter((level) => !importedLevels.has(level.toLowerCase())) || [];
+  const stairsShown = floorBuild?.stairs.filter((stair) => stair.pixels) || [];
 
   return (
     <Modal
       title="Import a floor plan"
-      subtitle="Upload a drawing of one floor. The design model reads its rooms, doors and windows; you check the reading before anything is built."
+      subtitle="Upload a drawing of each floor. The design model reads its rooms, doors, windows and stairs; you check the reading before anything is built."
       onClose={close}
       wide
-      className={reading ? 'floor-plan-modal' : undefined}
+      className={!picking ? 'floor-plan-modal' : undefined}
     >
-      {!reading && (
+      {floors.length > 0 && (
+        <div className="floor-plan-tabs" role="tablist" aria-label="Floors">
+          {floors.map((item, index) => (
+            <button
+              key={item.key}
+              role="tab"
+              aria-selected={!picking && index === active}
+              className={!picking && index === active ? 'active' : ''}
+              disabled={!!busy}
+              onClick={() => {
+                setActive(index);
+                setPicking(false);
+              }}
+            >
+              <Layers size={13} /> {item.reading.level}
+              {build && !build.floors[index]?.metersPerPixel && <TriangleAlert size={12} />}
+            </button>
+          ))}
+          <button
+            className={picking ? 'active' : ''}
+            disabled={!!busy || floors.length >= 4}
+            onClick={() => {
+              setPicking(true);
+              setError('');
+            }}
+          >
+            <Plus size={13} /> Add the floor above
+          </button>
+        </div>
+      )}
+      {picking && (
         <div className="floor-plan-pick">
+          {floors.length > 0 && (
+            <p className="floor-plan-summary">
+              Choose the drawing of the floor above {floors.at(-1)!.reading.level}. For a PDF set,
+              step to its page.
+            </p>
+          )}
           <label className={`floor-plan-drop ${image ? 'has-image' : ''}`}>
             {loading ? (
               <span>
@@ -262,14 +366,14 @@ export default function FloorPlanImport({
             Notes for the reader (optional)
             <input
               maxLength={500}
-              placeholder="e.g. Dimensions are interior; the garage is not part of the house"
+              placeholder="e.g. Dimensions are interior; read only the upper floor"
               value={note}
               disabled={!!busy}
               onChange={(event) => setNote(event.target.value)}
             />
             <small>
-              A sharp drawing of a single floor with printed room dimensions reads best. Reading
-              uses one or two model calls and can take a couple of minutes.
+              A sharp drawing of one floor with printed room dimensions reads best. Reading uses one
+              or two model calls and can take a couple of minutes per floor.
             </small>
           </label>
           <div className="floor-plan-actions">
@@ -277,13 +381,17 @@ export default function FloorPlanImport({
               <button className="text-button" onClick={() => abortRef.current?.abort()}>
                 Cancel
               </button>
+            ) : floors.length ? (
+              <button className="text-button" onClick={() => setPicking(false)}>
+                <ArrowLeft size={15} /> Back to the floors
+              </button>
             ) : (
               <span />
             )}
             <button
               className="primary"
               disabled={!image || !!busy || loading || disabled}
-              onClick={read}
+              onClick={() => image && void read(image)}
             >
               {busy === 'reading' ? (
                 <>
@@ -291,26 +399,36 @@ export default function FloorPlanImport({
                 </>
               ) : (
                 <>
-                  <Upload size={15} /> Read plan
+                  <Upload size={15} /> Read {floors.length ? 'this floor' : 'plan'}
                 </>
               )}
             </button>
           </div>
         </div>
       )}
-      {reading && image && build && (
+      {!picking && floor && floorBuild && build && (
         <div className="floor-plan-review">
           <figure className="floor-plan-figure">
             <div className="floor-plan-canvas">
-              <img src={image.url} alt="Uploaded floor plan" />
-              <svg viewBox={`0 0 ${image.width} ${image.height}`} aria-hidden="true">
-                {reading.rooms.map((source) => {
-                  const room = build.rooms.find((item) => item.id === source.id)!;
+              <img src={floor.image.url} alt={`${floor.reading.level} plan`} />
+              <svg viewBox={`0 0 ${floor.image.width} ${floor.image.height}`} aria-hidden="true">
+                {floorBuild.below.map((box, index) => (
+                  <rect
+                    key={`below-${index}`}
+                    className="plan-below"
+                    x={box.left}
+                    y={box.top}
+                    width={box.right - box.left}
+                    height={box.bottom - box.top}
+                  />
+                ))}
+                {floor.reading.rooms.map((source) => {
+                  const room = floorBuild.rooms.find((item) => item.id === source.id)!;
                   const box = room.pixels || {
-                    left: source.left * image.width,
-                    top: source.top * image.height,
-                    right: source.right * image.width,
-                    bottom: source.bottom * image.height,
+                    left: source.left * floor.image.width,
+                    top: source.top * floor.image.height,
+                    right: source.right * floor.image.width,
+                    bottom: source.bottom * floor.image.height,
                   };
                   return (
                     <g
@@ -325,22 +443,34 @@ export default function FloorPlanImport({
                       />
                       {/* Corner tag, so it does not cover the drawing's own room labels. */}
                       <text
-                        x={box.left + image.width / 160}
-                        y={box.top + image.width / 160}
-                        fontSize={Math.max(10, image.width / 85)}
+                        x={box.left + floor.image.width / 160}
+                        y={box.top + floor.image.width / 160}
+                        fontSize={Math.max(10, floor.image.width / 85)}
                       >
                         {source.name}
                       </text>
                     </g>
                   );
                 })}
-                {build.openings.map((opening) => (
+                {stairsShown.map((stair) => (
+                  <rect
+                    key={`stair-${stair.index}`}
+                    className={`plan-stair ${stair.built || stair.matched ? 'built' : 'skipped'}`}
+                    x={stair.pixels!.left}
+                    y={stair.pixels!.top}
+                    width={stair.pixels!.right - stair.pixels!.left}
+                    height={stair.pixels!.bottom - stair.pixels!.top}
+                  >
+                    <title>{stair.reason || stair.note}</title>
+                  </rect>
+                ))}
+                {floorBuild.openings.map((opening) => (
                   <circle
                     key={opening.id}
                     className={`plan-opening ${opening.kind} ${opening.built ? 'built' : 'skipped'}`}
                     cx={opening.x}
                     cy={opening.y}
-                    r={Math.max(5, image.width / 160)}
+                    r={Math.max(5, floor.image.width / 160)}
                   >
                     <title>
                       {opening.kind} {opening.built ? '' : `— not built: ${opening.reason}`}
@@ -352,11 +482,18 @@ export default function FloorPlanImport({
             <figcaption>
               <span className="legend built" /> Built room <span className="legend left-out" /> Left
               out <span className="legend door" /> Door <span className="legend window" /> Window{' '}
+              <span className="legend stair" /> Stair
+              {active > 0 && (
+                <>
+                  {' '}
+                  <span className="legend below" /> {floors[active - 1].reading.level}
+                </>
+              )}{' '}
               <span className="legend skipped" /> Not built
             </figcaption>
           </figure>
           <div className="floor-plan-panel">
-            <div className="floor-plan-fields">
+            {active === 0 && (
               <label className="field-label">
                 {newHouse ? 'New house name' : 'House'}
                 <input
@@ -366,22 +503,68 @@ export default function FloorPlanImport({
                   onChange={(event) => setName(event.target.value)}
                 />
               </label>
+            )}
+            <div className="floor-plan-fields">
               <label className="field-label">
-                Wall height (m)
+                Floor
+                <input
+                  maxLength={60}
+                  value={floor.reading.level}
+                  onChange={(event) =>
+                    updateFloor(active, {
+                      reading: { ...floor.reading, level: event.target.value },
+                    })
+                  }
+                />
+              </label>
+              <label className="field-label">
+                Floor-to-floor (m)
                 <input
                   inputMode="decimal"
                   placeholder={`${DEFAULT_WALL_HEIGHT} assumed`}
-                  value={wallHeight}
-                  onChange={(event) => setWallHeight(event.target.value)}
+                  value={floor.wallHeight}
+                  onChange={(event) => updateFloor(active, { wallHeight: event.target.value })}
                 />
               </label>
             </div>
+            {active > 0 && (
+              <div className="floor-plan-alignment">
+                <p>
+                  Placed on {floors[active - 1].reading.level} by matching{' '}
+                  {floorBuild.alignment === 'stairs' ? 'the stairs' : 'outlines'}. The dashed
+                  outline is the floor below; shift this floor if they do not line up.
+                </p>
+                <label>
+                  East (m)
+                  <input
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={floor.nudge.x}
+                    onChange={(event) =>
+                      updateFloor(active, { nudge: { ...floor.nudge, x: event.target.value } })
+                    }
+                  />
+                </label>
+                <label>
+                  South (m)
+                  <input
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={floor.nudge.z}
+                    onChange={(event) =>
+                      updateFloor(active, { nudge: { ...floor.nudge, z: event.target.value } })
+                    }
+                  />
+                </label>
+              </div>
+            )}
             <p className="floor-plan-summary">
-              {reading.level} · {builtRooms.length} of {reading.rooms.length} rooms ·{' '}
-              {build.openings.length - skipped.length} of {build.openings.length} openings
-              {build.metersPerPixel
-                ? ` · scale from ${build.scaleSamples} printed dimension${build.scaleSamples === 1 ? '' : 's'}`
+              {builtRooms.length} of {floor.reading.rooms.length} rooms ·{' '}
+              {floorBuild.openings.length - skipped.length} of {floorBuild.openings.length} openings
+              {floorBuild.metersPerPixel
+                ? ` · scale from ${floorBuild.scaleSamples} printed dimension${floorBuild.scaleSamples === 1 ? '' : 's'}`
                 : ''}
+              {floors.length > 1 ? ` · floor at ${floorBuild.elevation} m` : ''}
             </p>
             <table className="floor-plan-rooms">
               <thead>
@@ -393,12 +576,12 @@ export default function FloorPlanImport({
                 </tr>
               </thead>
               <tbody>
-                {reading.rooms.map((source) => {
-                  const room = build.rooms.find((item) => item.id === source.id)!;
-                  const left = excluded.includes(source.id);
+                {floor.reading.rooms.map((source) => {
+                  const room = floorBuild.rooms.find((item) => item.id === source.id)!;
+                  const left = floor.excluded.includes(source.id);
                   return (
                     <tr
-                      key={source.id}
+                      key={`${floor.key}-${source.id}`}
                       className={room.included ? '' : 'left-out'}
                       onMouseEnter={() => setFocus(source.id)}
                       onMouseLeave={() => setFocus(null)}
@@ -409,9 +592,11 @@ export default function FloorPlanImport({
                           aria-label={`Build ${source.name}`}
                           checked={!left}
                           onChange={() =>
-                            setExcluded((ids) =>
-                              left ? ids.filter((id) => id !== source.id) : [...ids, source.id],
-                            )
+                            updateFloor(active, {
+                              excluded: left
+                                ? floor.excluded.filter((id) => id !== source.id)
+                                : [...floor.excluded, source.id],
+                            })
                           }
                         />
                       </td>
@@ -455,7 +640,6 @@ export default function FloorPlanImport({
                           placeholder="—"
                           defaultValue={meters(source.depthM)}
                           onBlur={(event) => {
-                            // Leave an untouched (display-rounded) reading at full precision.
                             if (event.target.value !== meters(source.depthM))
                               updateRoom(source.id, { depthM: parseMeters(event.target.value) });
                           }}
@@ -477,11 +661,31 @@ export default function FloorPlanImport({
                 })}
               </tbody>
             </table>
-            {(reading.uncertainties.length > 0 ||
+            {floorBuild.stairs.length > 0 && (
+              <ul className="floor-plan-stairs">
+                {floorBuild.stairs.map((stair) => (
+                  <li key={stair.index} className={stair.built || stair.matched ? '' : 'skipped'}>
+                    {stair.built || stair.matched ? (
+                      <Check size={12} />
+                    ) : (
+                      <TriangleAlert size={12} />
+                    )}{' '}
+                    {stair.note}
+                    {stair.built
+                      ? ' — built.'
+                      : stair.matched
+                        ? ' — the same flight, built from the floor below.'
+                        : ` — not built: ${stair.reason}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(floor.reading.uncertainties.length > 0 ||
+              floorBuild.notes.length > 0 ||
               build.notes.length > 0 ||
               skipped.length > 0 ||
               errors.length > 0 ||
-              build.wallHeightAssumed ||
+              floorBuild.wallHeightAssumed ||
               builtRooms.some((room) => room.mismatch)) && (
               <div className="floor-plan-notes">
                 <h3>Check before building</h3>
@@ -491,7 +695,7 @@ export default function FloorPlanImport({
                       {issue.message}
                     </li>
                   ))}
-                  {build.notes.map((text, index) => (
+                  {[...floorBuild.notes, ...build.notes].map((text, index) => (
                     <li key={`n${index}`}>{text}</li>
                   ))}
                   {builtRooms
@@ -501,7 +705,7 @@ export default function FloorPlanImport({
                         {room.name}: {room.mismatch}
                       </li>
                     ))}
-                  {build.wallHeightAssumed && (
+                  {floorBuild.wallHeightAssumed && (
                     <li>No ceiling height is printed; {DEFAULT_WALL_HEIGHT} m is assumed.</li>
                   )}
                   {skipped.length > 0 && (
@@ -510,7 +714,7 @@ export default function FloorPlanImport({
                       {skipped.map((opening) => `${opening.id} (${opening.reason})`).join('; ')}
                     </li>
                   )}
-                  {reading.uncertainties.map((text, index) => (
+                  {floor.reading.uncertainties.map((text, index) => (
                     <li key={`u${index}`} className="reader">
                       {text}
                     </li>
@@ -518,9 +722,53 @@ export default function FloorPlanImport({
                 </ul>
               </div>
             )}
+            {sameSheetLevels.length > 0 && floors.length < 4 && (
+              <div className="floor-plan-more">
+                {sameSheetLevels.map((level) => (
+                  <button
+                    key={level}
+                    className="text-button"
+                    disabled={!!busy || disabled}
+                    onClick={() => void read(floor.image, level)}
+                  >
+                    {busy === 'reading' ? (
+                      <LoaderCircle size={14} className="spin" />
+                    ) : (
+                      <Plus size={14} />
+                    )}{' '}
+                    Read {level} from this sheet
+                  </button>
+                ))}
+              </div>
+            )}
+            {floors.length > 1 && (
+              <div className="floor-plan-order">
+                <button
+                  className="text-button"
+                  disabled={!!busy || active === 0}
+                  onClick={() => moveFloor(active, -1)}
+                >
+                  <ArrowDown size={14} /> Move down
+                </button>
+                <button
+                  className="text-button"
+                  disabled={!!busy || active === floors.length - 1}
+                  onClick={() => moveFloor(active, 1)}
+                >
+                  <ArrowUp size={14} /> Move up
+                </button>
+                <button
+                  className="text-button"
+                  disabled={!!busy}
+                  onClick={() => removeFloor(active)}
+                >
+                  <Trash2 size={14} /> Remove this floor
+                </button>
+              </div>
+            )}
             <p className="floor-plan-footnote">
-              Rooms are built as rectangles snapped to shared walls. Furniture, materials and stairs
-              can be added afterwards in the design chat.
+              Rooms are built as rectangles snapped to shared walls, and each stair as one straight
+              flight. Furniture and materials can be added afterwards in the design chat.
             </p>
           </div>
           {error && (
@@ -533,11 +781,15 @@ export default function FloorPlanImport({
               className="text-button"
               disabled={!!busy}
               onClick={() => {
-                setReading(null);
+                if (floors.length === 1) {
+                  setFloors([]);
+                  setPicking(true);
+                } else removeFloor(active);
                 setError('');
               }}
             >
-              <ArrowLeft size={15} /> Choose another image
+              <ArrowLeft size={15} />{' '}
+              {floors.length === 1 ? 'Choose another image' : 'Discard this floor'}
             </button>
             <button
               className="primary"
@@ -550,11 +802,12 @@ export default function FloorPlanImport({
                 <Check size={15} />
               )}{' '}
               {newHouse ? 'Build as a new house' : 'Build house'}
+              {floors.length > 1 ? ` (${floors.length} floors)` : ''}
             </button>
           </div>
         </div>
       )}
-      {!reading && error && (
+      {picking && error && (
         <p className="inline-error" role="alert">
           {error}
         </p>
