@@ -88,6 +88,8 @@ export const surfacePalettesSchema = z.object({
 });
 export type Surface = z.infer<typeof surfaceSchema>;
 export type Side = z.infer<typeof sideSchema>;
+/** Smallest room side: narrow hallways on imported plans are about a meter wide. */
+export const MIN_ROOM_SIZE = 0.9;
 export const roomSchema = z.object({
   id: z.string().min(1).max(60),
   name: z.string().min(1).max(80),
@@ -104,8 +106,8 @@ export const roomSchema = z.object({
   x: z.number().min(-60).max(60),
   z: z.number().min(-60).max(60),
   elevation: z.number().min(-10).max(20),
-  width: z.number().min(1.5).max(30),
-  depth: z.number().min(1.5).max(30),
+  width: z.number().min(MIN_ROOM_SIZE).max(30),
+  depth: z.number().min(MIN_ROOM_SIZE).max(30),
   height: z.number().min(2.2).max(10),
   north: wallSchema,
   south: wallSchema,

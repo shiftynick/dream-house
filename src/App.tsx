@@ -46,6 +46,7 @@ import Modal from './Modal';
 import DesignReport from './DesignReport';
 import { OpeningControls, RoofControls } from './ArchitectureControls';
 import ProjectChooser from './ProjectChooser';
+import FloorPlanImport from './FloorPlanImport';
 import { useRenderBridge } from './useRenderBridge';
 import RenderCapture from './RenderCapture';
 import VisualAlternatives from './VisualAlternatives';
@@ -342,7 +343,7 @@ export default function App() {
     [cutaway, setCutaway] = useState(false),
     [resetKey, setResetKey] = useState(0);
   const [modal, setModal] = useState<
-      'connections' | 'versions' | 'projects' | 'help' | 'report' | null
+      'connections' | 'versions' | 'projects' | 'help' | 'report' | 'floor-plan' | null
     >(null),
     [panel, setPanel] = useState<'spaces' | 'materials'>('spaces'),
     [partner, setPartner] = useState(true);
@@ -1114,6 +1115,16 @@ export default function App() {
     commit(result.scene);
     return true;
   };
+  const importFloorPlan = async (scene: Scene) => {
+    // Fill an empty house in place; otherwise keep the current house and start a new one.
+    if (house.rooms.length) await changeHouse({ name: scene.name });
+    commit(scene);
+    setProject((current) => current && { ...current, projectName: scene.name });
+    setSelection(null);
+    setView('orbit');
+    setResetKey((key) => key + 1);
+    setModal(null);
+  };
   const requirements = house.design?.requirements || [];
   const updateRequirements = (next: DesignRequirement[]) => {
     commit({
@@ -1834,6 +1845,13 @@ export default function App() {
                 >
                   Load sample house <ChevronRight size={12} />
                 </button>
+                <button
+                  className="sample-button"
+                  disabled={locked}
+                  onClick={() => setModal('floor-plan')}
+                >
+                  Import a floor plan <ChevronRight size={12} />
+                </button>
               </div>
             )}
             {view !== 'plan' && (
@@ -2543,6 +2561,15 @@ export default function App() {
           onClose={closeModal}
           onCreate={(name) => changeHouse({ name })}
           onOpen={(id) => changeHouse({ id })}
+          onImport={() => setModal('floor-plan')}
+        />
+      )}
+      {modal === 'floor-plan' && (
+        <FloorPlanImport
+          newHouse={house.rooms.length > 0}
+          disabled={locked}
+          onClose={closeModal}
+          onBuild={importFloorPlan}
         />
       )}
       {modal === 'report' && (

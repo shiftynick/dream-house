@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { designCritiqueSchema } from './design-planning.ts';
+import { floorPlanReadingSchema } from '../shared/floor-plan.ts';
+
+/** Single-purpose submission tools, offered only when named explicitly. */
+const SUBMISSION_TOOLS = ['submit_design_critique', 'submit_floor_plan_reading'];
 
 export type ProviderTool = { name: string; description: string; schema: z.ZodType };
 export type ProviderPhase = 'empty-site' | 'composition-review';
@@ -53,9 +57,15 @@ export function providerTools(
       'Submit a skeptical per-objective critique of the design and adequacy against the original request. Report specific targeted repairs and missing objectives; never edit the design.',
     schema: criticSchema,
   });
+  definitions.push({
+    name: 'submit_floor_plan_reading',
+    description:
+      'Submit a careful reading of the supplied 2D floor plan image: rooms with image-fraction boxes and printed dimensions in meters, every door, window and opening, stairs, other floors and every uncertainty. Never invent what is not drawn.',
+    schema: floorPlanReadingSchema,
+  });
   return names
     ? definitions.filter((tool) => names.includes(tool.name))
-    : definitions.filter((tool) => tool.name !== 'submit_design_critique');
+    : definitions.filter((tool) => !SUBMISSION_TOOLS.includes(tool.name));
 }
 
 export function providerToolDefinitions(tools: readonly ProviderTool[]) {

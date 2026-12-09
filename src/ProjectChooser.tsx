@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, House, LoaderCircle, Plus } from 'lucide-react';
+import { ArrowRight, Check, FileImage, House, LoaderCircle, Plus } from 'lucide-react';
 import { api, type ProjectDirectory } from './api';
 import Modal from './Modal';
 
@@ -7,11 +7,13 @@ export default function ProjectChooser({
   onClose,
   onCreate,
   onOpen,
+  onImport,
   busy,
 }: {
   onClose: () => void;
   onCreate: (name: string) => Promise<void>;
   onOpen: (id: string) => Promise<void>;
+  onImport: () => void;
   busy: boolean;
 }) {
   const [directory, setDirectory] = useState<ProjectDirectory | null>(null);
@@ -69,6 +71,9 @@ export default function ProjectChooser({
           {busy ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />} New house
         </button>
       </form>
+      <button className="text-button project-import-plan" disabled={busy} onClick={onImport}>
+        <FileImage size={15} /> Import a floor plan as a new house
+      </button>
       <p className="project-preservation-note">
         Your current house is saved before switching. You can return to it here.
       </p>
