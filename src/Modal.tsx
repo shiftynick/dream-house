@@ -7,12 +7,14 @@ export default function Modal({
   onClose,
   children,
   wide = false,
+  className,
 }: {
   title: string;
   subtitle?: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -53,7 +55,7 @@ export default function Modal({
       }}
     >
       <div
-        className={`modal ${wide ? 'wide' : ''}`}
+        className={`modal ${wide ? 'wide' : ''} ${className || ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

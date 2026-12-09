@@ -137,7 +137,7 @@ test('move_wall fixes the opposite edge, uses outward-positive distances, and re
   assert.equal(bounds(result.scene.rooms[0]).east, bounds(result.scene.rooms[1]).west);
   const invalid = executeCommands(original, [
     { type: 'set_material', palette: 'cedar' },
-    { type: 'move_wall', roomId: 'a', side: 'west', delta: -5 },
+    { type: 'move_wall', roomId: 'a', side: 'west', delta: -5.5 },
   ]);
   assert.equal(invalid.applied, false);
   assert.deepEqual(

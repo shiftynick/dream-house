@@ -409,7 +409,7 @@ test('split and merge reject unsupported footprints, slopes, levels, stairs and 
     'room_transform_levels',
   );
   rejected({ ...scene(a), roof: 'pitched' }, [split()], 'room_transform_roof');
-  rejected(scene(a), [split({ offset: 1 })], 'room_transform_dimensions');
+  rejected(scene(a), [split({ offset: 1.5 })], 'room_transform_dimensions');
   rejected(scene(a), [split({ newRoomId: 'a' })], 'duplicate_id');
   rejected(
     {
@@ -421,7 +421,7 @@ test('split and merge reject unsupported footprints, slopes, levels, stairs and 
   );
   rejected(
     scene(a, room({ id: 'b', x: 4, width: 4, depth: 4 })),
-    [{ type: 'move_shared_wall', roomAId: 'a', roomBId: 'b', delta: 3 }],
+    [{ type: 'move_shared_wall', roomAId: 'a', roomBId: 'b', delta: 3.5 }],
     'room_transform_dimensions',
   );
 });

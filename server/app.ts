@@ -13,7 +13,8 @@ import {
   type RunStatus,
 } from '../shared/harness.ts';
 import { ProjectStore, RevisionConflict } from './storage.ts';
-import { runAgent, AgentRunError, type AgentModel } from './agent.ts';
+import { runAgent, AgentRunError, gatewayAgentModel, type AgentModel } from './agent.ts';
+import { readFloorPlan, floorPlanImageSchema, FloorPlanReadError } from './floor-plan-reader.ts';
 import { DesignService, DesignServiceError } from './design-service.ts';
 import { inheritedPreservationContext } from './refinement-review.ts';
 import { AlternativeService } from './alternative-service.ts';
@@ -290,6 +291,65 @@ export async function createApplication(options: {
       .parse(req.body);
     renders.submit(req.params.id, input.clientId, input.result, input.error);
     res.json({ ok: true });
+  });
+
+  // Reads an uploaded plan image into a structured reading. It never edits a house:
+  // the browser converts the reviewed reading into geometry locally.
+  app.post('/api/floor-plan/read', async (req, res) => {
+    const config = gateway();
+    if (!(await designReady(config))) return res.status(428).json({ error: designUnavailable() });
+    if (agentBusy || modelChanging)
+      return res.status(409).json({
+        error: 'A design is already in progress. Please wait for it to finish or cancel it.',
+      });
+    const input = z
+      .object({
+        image: floorPlanImageSchema,
+        note: z.string().trim().max(500).optional(),
+        floor: z.string().trim().min(1).max(60).optional(),
+      })
+      .parse(req.body);
+    agentBusy = true;
+    const disconnected = new AbortController();
+    const close = () => {
+      if (!res.writableEnded) disconnected.abort();
+    };
+    res.on('close', close);
+    const readUsage = { inputTokens: 0, outputTokens: 0, cost: 0 as number | null, calls: 0 };
+    try {
+      const reading = await readFloorPlan({
+        client: designClient(config) || gatewayAgentModel(config.key, designModel(config)),
+        image: input.image,
+        note: input.note,
+        floor: input.floor,
+        signal: AbortSignal.any([
+          disconnected.signal,
+          AbortSignal.timeout(testing.designBackend === 'codex-cli' ? 360_000 : 180_000),
+        ]),
+        beforeModelCall: async () => {
+          if (testing.designBackend === 'gateway') await chargeRequest();
+          readUsage.calls++;
+        },
+        onUsage: async (cost) => {
+          readUsage.inputTokens += cost.inputTokens;
+          readUsage.outputTokens += cost.outputTokens;
+          readUsage.cost =
+            readUsage.cost === null || cost.cost === null ? null : readUsage.cost + cost.cost;
+          if (cost.cost !== null) {
+            resetDay();
+            usage.modelCost += cost.cost;
+            await persistUsage();
+          }
+        },
+      });
+      res.json({ reading, usage: readUsage });
+    } catch (error) {
+      if (error instanceof FloorPlanReadError) throw new DesignServiceError(error.message, 422);
+      throw error;
+    } finally {
+      res.off('close', close);
+      agentBusy = false;
+    }
   });
 
   // Public control surface: the same service is reusable by a future MCP adapter.

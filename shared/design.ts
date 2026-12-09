@@ -7,6 +7,7 @@ import {
   roomSchema,
   sceneSchema,
   sideSchema,
+  MIN_ROOM_SIZE,
   stairSchema,
   surfaceSchema,
   wallSchema,
@@ -69,7 +70,7 @@ export type DesignChange = { operation: string; objectIds: string[]; description
 const id = z.string().min(1).max(60);
 const ids = z.array(id).min(1).max(32);
 const delta = z.number().min(-120).max(120);
-const dimensions = z.number().min(1.5).max(30);
+const dimensions = z.number().min(MIN_ROOM_SIZE).max(30);
 const alignment = z.enum(['start', 'center', 'end', 'preserve']).default('center');
 const opening = {
   kind: z.enum(['door', 'open']).default('door'),
@@ -1243,10 +1244,10 @@ function execute(scene: Scene, command: DesignCommand): DesignChange {
       const room = roomById(scene, command.roomId);
       const dimension = horizontalSide(command.side) ? 'depth' : 'width';
       const next = room[dimension] + command.delta;
-      if (next < 1.5 || next > 30)
+      if (next < MIN_ROOM_SIZE || next > 30)
         throw new CommandError(
           'wall_move_dimensions',
-          'Moving this wall would put the room dimension outside 1.5–30 m. Use a smaller wall movement.',
+          `Moving this wall would put the room dimension outside ${MIN_ROOM_SIZE}–30 m. Use a smaller wall movement.`,
           [room.id],
           { dimension, requested: round(next), current: room[dimension] },
         );

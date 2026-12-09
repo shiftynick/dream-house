@@ -1,5 +1,12 @@
 import type { DesignCommand } from './design.ts';
-import { roomSchema, type Room, type Scene, type Side, type WallOpening } from './model.ts';
+import {
+  MIN_ROOM_SIZE,
+  roomSchema,
+  type Room,
+  type Scene,
+  type Side,
+  type WallOpening,
+} from './model.ts';
 import {
   bounds,
   horizontalSide,
@@ -289,10 +296,15 @@ export function transformRooms(scene: Scene, command: Transform): string[] {
     outputs.splice(1, 1);
   }
   for (const room of outputs) {
-    if (room.width < 1.5 || room.depth < 1.5 || room.width > 30 || room.depth > 30)
+    if (
+      room.width < MIN_ROOM_SIZE ||
+      room.depth < MIN_ROOM_SIZE ||
+      room.width > 30 ||
+      room.depth > 30
+    )
       fail(
         'room_transform_dimensions',
-        'Each resulting room must remain 1.5–30 m wide and deep. Move the partition less or choose a different split offset.',
+        `Each resulting room must remain ${MIN_ROOM_SIZE}–30 m wide and deep. Move the partition less or choose a different split offset.`,
         outputs.map((room) => room.id),
       );
     room.furniture = [];
